@@ -15,7 +15,7 @@ def get_conn():
                 host=os.getenv("DB_HOST", "db"),
                 dbname=os.getenv("DB_NAME", "perpustakaan"),
                 user=os.getenv("DB_USER", "admin"),
-                password=os.getenv("DB_PASSWORD", "admin123"),
+                password=os.environ["DB_PASSWORD"],
             )
         except psycopg2.OperationalError as e:
             last = e
@@ -39,6 +39,23 @@ def query(sql, params=(), fetch="all"):
 
 def err(msg, code):
     return jsonify({"error": msg}), code
+
+
+def me():
+    return request.headers.get("X-Member-Id", "")
+
+
+@app.before_request
+def guard():
+    """Header diisi gateway setelah token diverifikasi auth-service."""
+    if request.path == "/health":
+        return
+    role = request.headers.get("X-User-Role")
+    if not role:
+        return err("Belum login", 401)
+    own = request.path == f"/members/{me()}"
+    if role != "admin" and not (own and request.method in ("GET", "PUT")):
+        return err("Hanya boleh mengakses data sendiri", 403)
 
 
 @app.get("/health")

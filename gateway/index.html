@@ -13,10 +13,18 @@
   button.del{background:#dc2626} button.alt{background:#059669}
   table{border-collapse:collapse;width:100%;font-size:.9rem}
   th,td{border:1px solid #ddd;padding:6px;text-align:left} th{background:#f3f4f6}
+  [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <h1>Sistem Perpustakaan (Microservices)</h1>
+<form id="login">
+  <input name="username" placeholder="username" required>
+  <input name="password" type="password" placeholder="password (min. 8)" required>
+  <button name="act" value="login">Login</button>
+  <button class="alt" name="act" value="register">Register</button>
+</form>
+<button id="logout" class="del" hidden>Logout</button>
 <div id="app"></div>
 <script>
 const cfg = {
@@ -26,8 +34,19 @@ const cfg = {
 };
 const app = document.getElementById("app");
 
+const session = () => JSON.parse(sessionStorage.getItem("session") || "{}");
+const isAdmin = () => session().role === "admin";
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const login = document.getElementById("login"), logout = document.getElementById("logout");
+login.onsubmit = async e => {
+  e.preventDefault();
+  const act = e.submitter.value, j = await api("auth/"+act, "POST", Object.fromEntries(new FormData(login)));
+  if(j.token){ sessionStorage.setItem("session", JSON.stringify(j)); login.reset(); render(); }
+  else if(!j.error) alert(j.message);
+};
+logout.onclick = async () => { await api("auth/logout","POST"); sessionStorage.clear(); render(); };
 async function api(path, method="GET", body){
-  const r = await fetch("/api/"+path, {method, headers:{"Content-Type":"application/json"},
+  const r = await fetch("/api/"+path, {method, headers:{"Content-Type":"application/json", Authorization:"Bearer "+(session().token||"")},
     body: body ? JSON.stringify(body) : undefined});
   const j = await r.json();
   if(!r.ok) alert(j.error || "Terjadi kesalahan");
@@ -36,24 +55,28 @@ async function api(path, method="GET", body){
 
 async function render(){
   app.innerHTML = "";
+  login.hidden = !!session().token; logout.hidden = !session().token;
+  if(!session().token) return;
   for(const [res,c] of Object.entries(cfg)){
-    const rows = await api(res);
+    let rows = await api(res === "members" && !isAdmin() ? "members/"+session().member_id : res);
+    if(rows.error) continue;
+    rows = [].concat(rows);
     const sec = document.createElement("section");
     sec.innerHTML = `<h2>${c.title}</h2>
-      <form data-res="${res}">${c.fields.map(f=>`<input name="${f}" placeholder="${f}" required>`).join("")}
+      <form data-res="${res}" ${isAdmin()?"":"hidden"}>${c.fields.map(f=>`<input name="${f}" placeholder="${f}" required>`).join("")}
       <button>Tambah</button></form>`;
     const cols = rows.length ? Object.keys(rows[0]) : [];
     let t = "<table><tr>"+cols.map(k=>`<th>${k}</th>`).join("")+"<th>Aksi</th></tr>";
     for(const r of rows){
-      t += "<tr>"+cols.map(k=>`<td>${r[k] ?? ""}</td>`).join("")+"<td>";
-      if(res==="loans" && r.status==="borrowed") t += `<button class="alt" onclick="ret(${r.id})">Kembalikan</button> `;
-      if(!c.noEdit) t += `<button onclick="edit('${res}',${r.id})">Edit</button> `;
-      t += `<button class="del" onclick="del('${res}',${r.id})">Hapus</button></td></tr>`;
+      t += "<tr>"+cols.map(k=>`<td>${esc(r[k])}</td>`).join("")+"<td>";
+      if(isAdmin() && res==="loans" && r.status==="borrowed") t += `<button class="alt" onclick="ret(${r.id})">Kembalikan</button> `;
+      if(!c.noEdit && (isAdmin() || res==="members")) t += `<button onclick="edit('${res}',${r.id})">Edit</button> `;
+      if(isAdmin()) t += `<button class="del" onclick="del('${res}',${r.id})">Hapus</button></td></tr>`;
     }
     sec.innerHTML += t+"</table>";
     app.appendChild(sec);
   }
-  document.querySelectorAll("form").forEach(f=>f.onsubmit=async e=>{
+  document.querySelectorAll("#app form").forEach(f=>f.onsubmit=async e=>{
     e.preventDefault();
     const data = Object.fromEntries(new FormData(f));
     await api(f.dataset.res,"POST",data); render();

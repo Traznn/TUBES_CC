@@ -1,11 +1,10 @@
 services:
   db:
     image: postgres:16-alpine
-    container_name: perpus-db
     environment:
       POSTGRES_DB: perpustakaan
       POSTGRES_USER: admin
-      POSTGRES_PASSWORD: admin123
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
     volumes:
       - db_data:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
@@ -18,19 +17,17 @@ services:
 
   book-service:
     build: ./book-service
-    container_name: perpus-book
     environment: &dbenv
       DB_HOST: db
       DB_NAME: perpustakaan
       DB_USER: admin
-      DB_PASSWORD: admin123
+      DB_PASSWORD: ${DB_PASSWORD}
     depends_on:
       db: { condition: service_healthy }
     networks: [backend]
 
   member-service:
     build: ./member-service
-    container_name: perpus-member
     environment: *dbenv
     depends_on:
       db: { condition: service_healthy }
@@ -38,7 +35,6 @@ services:
 
   loan-service:
     build: ./loan-service
-    container_name: perpus-loan
     environment:
       <<: *dbenv
       BOOK_SERVICE_URL: http://book-service:5001
@@ -49,16 +45,43 @@ services:
       member-service: { condition: service_started }
     networks: [backend]
 
+  db-user:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: users
+      POSTGRES_USER: auth
+      POSTGRES_PASSWORD: ${USER_DB_PASSWORD}
+    volumes: [user_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth -d users"]
+      interval: 5s
+      retries: 10
+    networks: [backend]
+
+  auth-service:
+    build: ./auth-service
+    environment:
+      DB_HOST: db-user
+      DB_NAME: users
+      DB_USER: auth
+      DB_PASSWORD: ${USER_DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      ADMIN_USERNAME: ${ADMIN_USERNAME}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+    depends_on:
+      db-user: { condition: service_healthy }
+    networks: [backend]
+
   gateway:
     build: ./gateway
-    container_name: perpus-gateway
     ports:
       - "8080:80"
-    depends_on: [book-service, member-service, loan-service]
+    depends_on: [auth-service, book-service, member-service, loan-service]
     networks: [frontend, backend]
 
 volumes:
   db_data:
+  user_data:
 
 networks:
   frontend:

@@ -16,7 +16,7 @@ def get_conn():
                 host=os.getenv("DB_HOST", "db"),
                 dbname=os.getenv("DB_NAME", "perpustakaan"),
                 user=os.getenv("DB_USER", "admin"),
-                password=os.getenv("DB_PASSWORD", "admin123"),
+                password=os.environ["DB_PASSWORD"],
             )
         except psycopg2.OperationalError as e:
             last = e
@@ -42,8 +42,25 @@ def err(msg, code):
     return jsonify({"error": msg}), code
 
 
+INTERNAL = {"X-User-Role": "admin"}
 BOOK_URL = os.getenv("BOOK_SERVICE_URL", "http://book-service:5001")
 MEMBER_URL = os.getenv("MEMBER_SERVICE_URL", "http://member-service:5002")
+
+
+def me():
+    return request.headers.get("X-Member-Id", "")
+
+
+@app.before_request
+def guard():
+    """Header diisi gateway setelah token diverifikasi auth-service."""
+    if request.path == "/health":
+        return
+    role = request.headers.get("X-User-Role")
+    if not role:
+        return err("Belum login", 401)
+    if role != "admin" and request.method != "GET":
+        return err("Hanya admin", 403)
 
 
 @app.get("/health")
@@ -53,12 +70,16 @@ def health():
 
 @app.get("/loans")
 def list_loans():
+    if request.headers["X-User-Role"] != "admin":
+        return jsonify(query("SELECT * FROM loans WHERE member_id=%s ORDER BY id", (me() or 0,)))
     return jsonify(query("SELECT * FROM loans ORDER BY id"))
 
 
 @app.get("/loans/<int:loan_id>")
 def get_loan(loan_id):
     row = query("SELECT * FROM loans WHERE id=%s", (loan_id,), "one")
+    if row and request.headers["X-User-Role"] != "admin" and str(row["member_id"]) != me():
+        return err("Bukan data milikmu", 403)
     return jsonify(row) if row else err("Peminjaman tidak ditemukan", 404)
 
 
@@ -68,15 +89,15 @@ def create_loan():
     if not d.get("book_id") or not d.get("member_id"):
         return err("book_id dan member_id wajib diisi", 400)
     try:
-        m = requests.get(f"{MEMBER_URL}/members/{d['member_id']}", timeout=5)
+        m = requests.get(f"{MEMBER_URL}/members/{d['member_id']}", timeout=5, headers=INTERNAL)
         if m.status_code == 404:
             return err("Anggota tidak ditemukan", 404)
-        b = requests.get(f"{BOOK_URL}/books/{d['book_id']}", timeout=5)
+        b = requests.get(f"{BOOK_URL}/books/{d['book_id']}", timeout=5, headers=INTERNAL)
         if b.status_code == 404:
             return err("Buku tidak ditemukan", 404)
         if b.json()["stock"] < 1:
             return err("Stok buku habis", 409)
-        s = requests.patch(f"{BOOK_URL}/books/{d['book_id']}/stock", json={"delta": -1}, timeout=5)
+        s = requests.patch(f"{BOOK_URL}/books/{d['book_id']}/stock", json={"delta": -1}, timeout=5, headers=INTERNAL)
         if s.status_code != 200:
             return err("Gagal mengurangi stok", 409)
     except requests.RequestException:
@@ -97,7 +118,7 @@ def update_loan(loan_id):
         return err("Peminjaman tidak ditemukan", 404)
     if d.get("status") == "returned" and cur["status"] != "returned":
         try:
-            requests.patch(f"{BOOK_URL}/books/{cur['book_id']}/stock", json={"delta": 1}, timeout=5)
+            requests.patch(f"{BOOK_URL}/books/{cur['book_id']}/stock", json={"delta": 1}, timeout=5, headers=INTERNAL)
         except requests.RequestException:
             return err("book-service tidak dapat dihubungi", 503)
         row = query("UPDATE loans SET status='returned', return_date=CURRENT_DATE WHERE id=%s RETURNING *",
@@ -115,7 +136,7 @@ def delete_loan(loan_id):
         return err("Peminjaman tidak ditemukan", 404)
     if cur["status"] == "borrowed":
         try:
-            requests.patch(f"{BOOK_URL}/books/{cur['book_id']}/stock", json={"delta": 1}, timeout=5)
+            requests.patch(f"{BOOK_URL}/books/{cur['book_id']}/stock", json={"delta": 1}, timeout=5, headers=INTERNAL)
         except requests.RequestException:
             pass
     query("DELETE FROM loans WHERE id=%s", (loan_id,), "none")
